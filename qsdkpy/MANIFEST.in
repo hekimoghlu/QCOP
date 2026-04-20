@@ -1,0 +1,7 @@
+include requirements.txt
+include README.md
+recursive-exclude qsdkpy *.py
+recursive-include qsdkpy *.pyd *.so *.pyi
+include qsdkpy/QKmeans/dataset/*.csv
+include qsdkpy/QSVM/dataset/*.txt
+include qsdkpy/QARM/dataset/*.txt

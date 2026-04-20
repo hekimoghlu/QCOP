@@ -1,0 +1,457 @@
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import os
+import math
+import numpy as np
+from qsdkpy.core import QCircuit, QProg, CPUQVM, X, H, U1, SWAP, draw_qprog
+from qsdkpy.intermediate_compiler import convert_qprog_to_originir
+from qsdkpy.qcloud import QCloudService
+from itertools import chain
+
+# 
+# 
+
+class QuantumAssociationRulesMining:
+    """
+    Association rule mining finds interesting associations or correlations between item sets in
+    a large amount of data . Mining the implicit relationship between objects from large-scale
+    data is called association analysis or association rule learning, which can reveal the hidden
+    association pattern in data and help people to carry out market operation and decision support.
+    For example, on the same trip to the supermarket, if the customer buys milk, what is the
+    likelihood that he will also buy bread?
+
+    Based on the famous classical association rule mining algorithm Apriori algorithm,
+    a quantum association rule mining algorithm is proposed to realize the core task.
+    Specifically, given a quantum black box accessing a trading database,
+    the algorithm first uses the quantum parallel amplitude estimation algorithm
+    to estimate the support of all candidate K term sets in a quantum parallel manner,
+    and store it in a quantum superposition state.  Next, the quantum amplitude
+    amplification algorithm is used to search the candidate K term sets that are not
+    less than the predetermined threshold from the superposition quantum states.
+    Parameters:
+        show: ``string``\n
+            Enumeration of the circuit show type,should be one of"None", "Picture"and"OriginIR"\n
+            - None : no output;\n
+            - Picture : Console output the quantum circuit,output default file name;\n
+            - OriginIR : Console does not output,output the IR of the circuit.\n
+
+        file_name: ``string``\n
+            the output file namethat record the circuit information.
+
+        machine_type: ``string``\n
+            enumeration of QVM type, should be one of "CPU", and "QCloud"
+
+        **kwargs: ``dict args``\n
+            Use keywords to pass parameters,the twoparameters areapi_keyand ip_compute.\n
+            - api_key : API key of the local platform account\n
+            - ip_compute : The IP address of the local request computing task\n
+
+    Returns:
+        out: ``dict``\n
+            confidence result
+
+    Examples
+        .. code-block:: python
+
+            import os
+            from qsdkpy.QARM import QuantumAssociationRulesMining
+            from qsdkpy import QARM
+
+
+            def read(file_path):
+                if os.path.exists(file_path):
+                    trans_data = []
+                    with open(file_path, 'r', encoding='utf8') as f:
+                        data_line = f.readlines()
+                        if data_line:
+                            for line in data_line:
+                                if line:
+                                    data_list = line.strip().split(',')
+                                    trans_data.append([data.strip() for data in data_list])
+                        else:
+                            raise ValueError("The file {} has no any data!".format(file_path))
+                else:
+                    raise FileNotFoundError('The file {} does not exists!'.format(file_path))
+                return trans_data
+
+
+            if __name__ == '__main__':
+                data_path = QARM.__path__[0]
+                data_file = os.path.join(data_path, 'dataset/data2.txt')
+                trans_data = read(data_file)
+                support = 0.2
+                conf = 0.5
+                qarm = QuantumAssociationRulesMining(trans_data, support, conf)
+                result = qarm.run()
+                print(result)
+
+
+    """
+    def __init__(self, transaction_data, min_support=0.2, min_conf=0.3):
+        if min_support < 0 or min_support > 1:
+            raise ValueError("min_support must be between 0 and 1")
+        if min_conf < 0 or min_conf > 1:
+            raise ValueError("min_conf must be between 0 and 1")
+        self.transaction_data = transaction_data
+        self.information = self._get_information(self.transaction_data)
+        self.transaction_number = self.information[0]
+        self.items_length = self.information[1]
+        self.items = self.information[2]
+        self.items_dict = self.information[3]
+        self.transaction_matrix = self.information[4]
+        self.items_qubit_number = self._get_qubit_number(self.items_length - 1)
+        self.transaction_qubit_number = self._get_qubit_number(self.transaction_number - 1)
+        self.index_qubit_number = self.items_qubit_number + self.transaction_qubit_number
+        self.digit_qubit_number = self._get_qubit_number(max(self.items))
+        self.number_qubits = 2 * self.index_qubit_number + self.digit_qubit_number + 2
+        self.min_support = min_support
+        self.min_conf = min_conf
+
+
+    def _get_information(self, transaction_data):
+        transaction_number = len(transaction_data)
+        items_set = set(chain.from_iterable(transaction_data))
+        items = list(items_set)
+        items.sort()
+        items_length = len(items)
+        items_dict = {i + 1: items[i] for i in range(items_length)}
+        items = tuple([i + 1 for i in range(items_length)])
+        transaction_matrix = []
+        for data in transaction_data:
+            temp = list(items)
+            for i, key in enumerate(temp):
+                if items_dict[key] not in data:
+                    temp[i] = 0
+            transaction_matrix.append(temp)
+
+        return transaction_number, items_length, items, items_dict, transaction_matrix
+
+    def _get_qubit_number(self, number):
+        try:
+            num_qubit = math.floor(math.log(number, 2) + 1)
+        except:
+            raise ValueError('The data in the file is out of format, please change the data and then try again!')
+        return num_qubit
+
+    def _create_c1(self, data_set):
+        c1 = []
+        for transaction in data_set:
+            for item in transaction:
+                if not [item] in c1 and item != 0:
+                    c1.append([item])
+        return list(map(tuple, c1))
+
+    def _get_number_circuit(self, qlist, position, number, qubit_number):
+        cir = QCircuit()
+        bin_str = bin(number).replace('0b', '')
+        bin_str = list((qubit_number - len(bin_str)) * '0' + bin_str)[::-1]
+        for j, bit in enumerate(bin_str):
+            if bit == '1':
+                cir << X(qlist[position + j])
+        return cir
+
+    def _encode_circuit(self, qlist, position, index_qubit_number, items_length, transaction_number):
+        cir = QCircuit()
+
+        control_qubit = []
+        for i in range(index_qubit_number):
+            control_qubit.append(qlist[position + i])
+
+        information_position = position + index_qubit_number
+        for n in range(transaction_number):
+            t_x_cir = self._get_number_circuit(qlist, position + self.items_qubit_number,
+                                              2 ** self.transaction_qubit_number - 1 - n, self.transaction_qubit_number)
+            for m in range(items_length):
+                item_x_cir = self._get_number_circuit(qlist, position, 2 ** self.items_qubit_number - 1 - m,
+                                                     self.items_qubit_number)
+                cir << item_x_cir
+                cir << t_x_cir
+                sub_cir = self._get_number_circuit(qlist, information_position, self.transaction_matrix[n][m],
+                                                  self.digit_qubit_number)
+                cir << sub_cir.control(control_qubit)
+                cir << t_x_cir
+                cir << item_x_cir
+        return cir
+
+    def _query_circuit(self, qlist, position, target_number):
+        cir = QCircuit()
+        sub_cir = self._get_number_circuit(qlist, position, 2 ** self.digit_qubit_number - target_number - 1,
+                                          self.digit_qubit_number)
+        cir << sub_cir
+        control_qubit = []
+        for i in range(self.digit_qubit_number):
+            control_qubit.append(qlist[position + i])
+        cir << X(qlist[position + self.digit_qubit_number]).control(control_qubit)
+        cir << sub_cir
+        return cir
+
+    def _transfer_to_phase(self, qlist, position):
+        cir = QCircuit()
+        cir << U1(qlist[position + 1], math.pi).control([qlist[position]])
+        
+        return cir
+
+    def _oracle_cir(self, qlist, position, locating_number):
+        u_cir = self._encode_circuit(qlist, position, self.index_qubit_number,
+                                    self.items_length, self.transaction_number)
+        s_cir = self._query_circuit(qlist, position + self.index_qubit_number, locating_number)
+        transfer_cir = self._transfer_to_phase(qlist, position + self.index_qubit_number + self.digit_qubit_number)
+
+        cir = QCircuit()
+        cir << u_cir
+        cir << s_cir
+        cir << transfer_cir
+        cir << s_cir.dagger()
+        cir << u_cir.dagger()
+        return cir
+
+    def _coin_cir(self, qlist, position):
+        u1_position = position + 1 + 2 * self.index_qubit_number + self.digit_qubit_number
+        swap_interval = self.index_qubit_number
+        coin_position = position
+        cir = QCircuit()
+        control_qubit = []
+        for i in range(self.index_qubit_number):
+            cir << H(qlist[coin_position + i])
+            cir << X(qlist[coin_position + i])
+            control_qubit.append(qlist[coin_position + i])
+        control_cir = QCircuit()
+        control_cir << U1(qlist[u1_position], math.pi)
+        cir << control_cir.control(control_qubit)
+        for i in range(self.index_qubit_number):
+            cir << X(qlist[coin_position + i])
+            cir << H(qlist[coin_position + i])
+            cir << SWAP(qlist[coin_position + i], qlist[coin_position + i + swap_interval])
+        return cir
+
+    def _gk_cir(self, qlist, position, locating_number):
+        cir = QCircuit()
+        _oracle_cir = self._oracle_cir(qlist, position + self.index_qubit_number, locating_number)
+        _coin_cir = self._coin_cir(qlist, position)
+        cir << _oracle_cir
+        cir << _coin_cir
+        return cir
+
+    def _iter_cir(self, qlist, clist, position, locating_number, _iter_number, show, file_name, machine_type):
+        prog = QProg()
+        for i in range(self.index_qubit_number):
+            prog << H(qlist[position + self.index_qubit_number + i])
+        prog << X(qlist[position + 2 * self.index_qubit_number + self.digit_qubit_number])
+        prog << H(qlist[position + 2 * self.index_qubit_number + self.digit_qubit_number])
+        prog << X(qlist[position + 2 * self.index_qubit_number + self.digit_qubit_number + 1])
+
+        cir = self._gk_cir(qlist, position, locating_number)
+        for n in range(_iter_number):
+            prog << cir
+        result_qubit = []
+        result_qubit_addr = []
+        for i in range(self.index_qubit_number):
+            result_qubit.append(qlist[i])
+            result_qubit_addr.append(i)
+        if machine_type == 'CPU':
+            self.machine.run(prog, 1)
+            result = self.machine.result().get_prob_dict(result_qubit)
+        else:
+            job = self.machine.run(prog, 1)
+            result = job.result().get_prob_dict(result_qubit_addr)
+            
+        if locating_number == 1:
+            line_length = 100
+            if show is not None:
+                if show == 'Picture':
+                    if file_name:
+                        abs_file_path = os.path.abspath(file_name)
+                        f_path, f_name = os.path.split(abs_file_path)
+                        if not os.path.exists(f_path):
+                            os.makedirs(f_path)
+                        pic_str = draw_qprog(prog, abs_file_path, line_length=line_length)
+                        print(pic_str)
+                    else:
+                        pic_str = draw_qprog(prog, line_length=line_length)
+                        print(pic_str)
+                elif show == 'OriginIR':
+                    ir = convert_qprog_to_originir(prog)
+                    if file_name:
+                        abs_file_path = os.path.abspath(file_name)
+                        f_path, f_name = os.path.split(abs_file_path)
+                        if not os.path.exists(f_path):
+                            os.makedirs(f_path)
+                        print(ir)
+                        with open(abs_file_path, 'w') as f:
+                            f.write(ir)
+                    else:
+                        with open('OriginIR.txt', 'w') as f:
+                            f.write(ir)
+                else:
+                    raise NameError('Method is not recognized! Choose one method from \'Picture\',\'OriginIR\'.')
+            else:
+                if file_name:
+                    abs_file_path = os.path.abspath(file_name)
+                    f_path, f_name = os.path.split(abs_file_path)
+                    if not os.path.exists(f_path):
+                        os.makedirs(f_path)
+                    draw_qprog(prog, abs_file_path, line_length=line_length)
+        return result
+
+    def _iter_number(self):
+        estimate_count = math.floor(math.pi * math.sqrt(2 ** self.index_qubit_number) / 2)
+        if estimate_count % 2:
+            count = estimate_count
+        else:
+            count = estimate_count + 1
+        if count >= 9:
+            count -= 4
+        return count
+
+    def _get_result(self, qlist, clist, position, locating_number, _iter_number, show, file_name, machine_type):
+        result = self._iter_cir(qlist, clist, position, locating_number, _iter_number, show, file_name, machine_type)
+        val_list = []
+        for val in result.values():
+            val_list.append(round(val, 4))
+        np_val_list = np.array(val_list)
+        max_val = np.max(np_val_list)
+        index = np.argwhere(np_val_list == max_val)
+        index = index.flatten().tolist()
+        result = self._get_index(index)
+        return result
+
+    def _get_index(self, index):
+        result = []
+        for idx in index:
+            bin_str = bin(idx).replace('0b', '')
+            bin_str = (self.index_qubit_number - len(bin_str)) * '0' + bin_str
+            transaction_index = int(bin_str[:self.transaction_qubit_number], 2)
+            item_index = int(bin_str[self.transaction_qubit_number:], 2)
+            result.append((transaction_index, item_index))
+        return result
+
+    def _find_f1(self, qlist, clist, position, c1, show, file_name, machine_type):
+        _iter_number = self._iter_number()
+        ck_dict = {}
+        for data in c1:
+            locating_number = data[0]
+            result = self._get_result(qlist, clist, position, locating_number, _iter_number, show, file_name, machine_type)
+            row_index = [index[0] for index in result]
+            ck_dict[data] = row_index
+        f1_dict = {}
+        f1 = []
+        for key, val in ck_dict.items():
+            support = len(val) / self.transaction_number
+            if support >= self.min_support:
+                f1_dict[key] = [val, support]
+                f1.append(key)
+        return f1, f1_dict
+
+    def _find_fk(self, k, fk, fk_dict):
+        cn = []
+        fn_dict = {}
+        fn = []
+        len_fk = len(fk)
+        for i in range(len_fk):
+            for j in range(i + 1, len_fk):
+                L1 = list(fk[i])[:k - 2]
+                L2 = list(fk[j])[:k - 2]
+                L1.sort()
+                L2.sort()
+                if L1 == L2:
+                    c = tuple(frozenset(fk[i]) | frozenset(fk[j]))
+                    cn.append(c)
+                    set1_index = frozenset(fk_dict[fk[i]][0])
+                    set2_index = frozenset(fk_dict[fk[j]][0])
+                    set_index = set1_index & set2_index
+                    index_list = list(set_index)
+                    support = len(index_list) / self.transaction_number
+                    if support >= self.min_support:
+                        fn_dict[c] = [index_list, support]
+                        fn.append(c)
+        return fn, fn_dict
+
+    def _fk_result(self, qlist, clist, position, show, file_name, machine_type):
+        c1 = self._create_c1(self.transaction_matrix)
+        f1, f1_dict = self._find_f1(qlist, clist, position, c1, show, file_name, machine_type)
+
+        fn = []
+        fn_dict = {}
+        k = 2
+        fk = f1
+        fk_dict = f1_dict
+        while fk:
+            fn.append(fk)
+            fn_dict.update(fk_dict)
+            _fk_result = self._find_fk(k, fk, fk_dict)
+            fk = _fk_result[0]
+            fk_dict = _fk_result[1]
+            k += 1
+        return fn, fn_dict
+
+    def _conf_x_y(self, supp_xy, supp_x):
+        return round(supp_xy / supp_x, 2)
+
+    def _get_all_conf(self, qlist, clist, position, show, file_name, machine_type):
+        fn, fn_dict = self._fk_result(qlist, clist, position, show, file_name, machine_type)
+        len_fn = len(fn)
+        if len_fn < 2:
+            return None
+        conf_dict = {}
+        for i in range(1, len_fn):
+            for backward in fn[i]:
+                set_backward = frozenset(backward)
+                for forward in fn[i - 1]:
+                    set_forward = frozenset(forward)
+                    if set_forward.issubset(set_backward):
+                        supp_xy = fn_dict[backward][1]
+                        supp_x = fn_dict[forward][1]
+                        conf = self._conf_x_y(supp_xy, supp_x)
+                        if conf >= self.min_conf:
+                            cause = set_forward
+                            effect = set_backward - set_forward
+                            key = self._get_conf_key(cause, effect)
+                            conf_dict[key] = conf
+        return conf_dict
+
+    def _get_conf_key(self, cause, effect):
+        cause_list = list(cause)
+        effect_list = list(effect)
+        cause_str = ','.join([self.items_dict[i] for i in cause_list])
+        effect_str = ','.join([self.items_dict[i] for i in effect_list])
+        key = cause_str + '->' + effect_str
+        return key
+
+    def run(self, show=None, file_name="", machine_type="CPU", **kwargs):
+        """
+        
+        """
+        if machine_type == 'CPU':
+            machine = CPUQVM()
+        elif machine_type == 'QCloud':
+            api_key = kwargs['api_key']
+            service = QCloudService(api_key=api_key)
+            machine = service.backend("full_amplitude")
+        else:
+            raise TypeError('No such mode! Choose one mode from \'CPU\',\'QCloud\'.')
+        self.machine = machine
+        prog = QProg(self.number_qubits)
+        qlist = prog.qubits()
+        clist = prog.cbits()
+
+        position = 0
+
+        conf_result = self._get_all_conf(qlist, clist, position, show, file_name, machine_type)
+        if conf_result:
+            return conf_result
+        else:
+            raise ValueError("""The data in the file could not mine any rules to satisfy
+the conditions of supporting greater than the min_support {}
+and confidence greater than the min_conf {}!
+You can change the data in the file or decrease the min_support and the min_conf,
+then try again!""".format(self.min_support, self.min_conf))
