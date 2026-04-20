@@ -1,4 +1,4 @@
-from pyqpanda3.core import QProg
+from qsdkpy.core import QProg
 from io import BytesIO
 from urllib.parse import urlparse
 from typing import List, Union
@@ -21,13 +21,13 @@ def PRINT(string):
     print(f'Line {lineno}:', string)
 
 class QPilotService(QPilotServiceBase):
-    """This class can submit Quantum Program to PilotOS.
+    """This class can submit Quantum Program to a Quantum Computer.
     Version: 1.0.0
 
     Args
     ----------
     PilotURL : str
-        Connect to the target PilotOS address.
+        Connect to the target Quantum Computer address.
     PilotIp : str
         PilotOS IP address.
     PilotPort : str
